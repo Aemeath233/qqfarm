@@ -28,4 +28,4 @@ systemctl enable qqfarm-web
 systemctl restart qqfarm-web
 systemctl --no-pager status qqfarm-web
 echo "后端默认监听 127.0.0.1:8790，管理密码位置：/var/lib/qqfarm/initial-password.txt"
-echo "请编辑 /etc/qqfarm/qqfarm.env 填写 FARM_PUBLIC_URL，再配置你的 HTTPS 反代。"
+echo "可通过 SSH 隧道访问。使用 HTTPS 域名时，可在 /etc/qqfarm/qqfarm.env 设置 FARM_PUBLIC_URL。"

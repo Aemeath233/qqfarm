@@ -1,40 +1,27 @@
 # QQ 农场管家
 
-一个单账号的 QQ 农场挂机工具，使用浏览器操作。可以在自己的电脑运行，也可以部署在服务器上；不需要额外安装桌面客户端。
+[English](README.en.md)
 
-后端使用 Python / FastAPI，前端使用 Vue 3。当前版本：**0.6.15**。
+一个单账号的 QQ 农场挂机工具，使用浏览器操作。可以在自己的电脑运行，也可以在服务器上长期开着。当前版本 **0.6.15**。
 
-**自动种菜、收获和好友互动需要程序持续运行，并保持联网。** 网页只是控制面板，关掉网页不会停止挂机；关闭程序、关闭启动它的终端、关机或休眠都会中断。本机运行适合体验；如果你有服务器，推荐部署到服务器，用后台服务保持运行，就不用一直开着自己的电脑。
+## 本机快速开始
 
-## 快速使用
+从 [GitHub 下载源码 ZIP](https://github.com/Aemeath233/qqfarm/archive/refs/heads/main.zip) 并解压。安装 [Python 3.12 或更新版本](https://www.python.org/downloads/)，然后按系统启动。
 
-安装 Python 3.12 或更新版本。在 GitHub 顶部选择 **Code → Download ZIP**，解压后进入项目目录。使用 Git 的读者也可以克隆仓库。
-
-**Windows（PowerShell）**
-
-```powershell
-py -3 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install .
-.\.venv\Scripts\qqfarm-web.exe
-```
-
-**Linux**
+- **Windows**：双击解压目录里的 `start.cmd`。首次启动会自动创建虚拟环境并安装依赖，后续双击即可重新启动。
+- **Linux**：在解压目录打开终端，执行下面的命令。Ubuntu 缺少 venv 时，先执行 `sudo apt install python3-venv`。
 
 ```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install .
-.venv/bin/qqfarm-web
+python3 scripts/start_local.py
 ```
 
-Ubuntu 上如缺少 venv 模块，可先安装 `python3-venv`。仓库包含构建好的网页，运行时只需要 Python 环境。
+启动后打开 <http://127.0.0.1:8790>。首次登录密码在解压目录的 `data/server/initial-password.txt`，终端也会显示路径。
 
-1. 打开 **<http://127.0.0.1:8790>**。
-2. 从 `data/server/initial-password.txt` 读取首次生成的管理密码，登录网页。
-3. 按下面的步骤，用 Fiddler 抓取自己的农场登录并保存为 `.saz`。
-4. 在网页点击 **导入 Fiddler SAZ**。登录记录需在 **5 分钟内**，文件不超过 **40 MiB**。
-5. 设置种植优先级和挂机选项，保存后点击 **开始挂机**。
+1. 按 [SAZ 获取步骤](#saz-是什么怎么获取)导出自己账号最近一次成功登录的 SAZ。
+2. 登录控制台，点击 **导入 Fiddler SAZ**。登录记录需在 **5 分钟内**，文件不超过 **40 MiB**。
+3. 设置种植优先级和挂机选项，保存后点击 **开始挂机**。
 
-关闭浏览器后，程序会继续运行；关闭运行程序的终端或让电脑休眠，会中断挂机。程序重启或农场授权失效后，需要重新抓包、上传并开始挂机。
+关闭网页后，挂机仍会继续。保持程序窗口打开、电脑联网且不休眠。程序重启或农场授权失效后，重新导入新的 SAZ 并开始挂机。
 
 ## SAZ 是什么，怎么获取？
 
@@ -62,19 +49,26 @@ Ubuntu 上如缺少 venv 模块，可先安装 `python3-venv`。仓库包含构�
 
 好友默认每 **6 分钟**巡查一次；发现即将成熟的作物，会按预计成熟时间追加一次检查。采摘和帮助随机等待后会重新核对好友土地。作物不需要照料、果实已被摘走时自动跳过；游戏提示达到当天操作上限时当天停手，次日自动恢复。未知错误仍保留暂停和提示。
 
-## 服务器运行（推荐，可选）
+## Ubuntu 后台运行
 
-服务器上也可以使用上面的命令。长期挂机建议按 [部署说明](docs/网页部署说明.md) 安装为后台服务；仅在 SSH 终端里启动，退出终端后可能会停止。默认监听 `127.0.0.1:8790`，只允许本机访问。
+需要长期开着时，可以用 Ubuntu 24.04 的后台服务。以下命令直接下载源码并安装服务，适用于首次安装。
 
-需要远程访问时，可以使用 SSH 隧道：
+```bash
+sudo apt update
+sudo apt install -y python3-venv curl
+curl -fL -o qqfarm-main.tar.gz https://github.com/Aemeath233/qqfarm/archive/refs/heads/main.tar.gz
+sudo install -d /opt/qqfarm
+sudo tar -xzf qqfarm-main.tar.gz -C /opt/qqfarm --strip-components=1 --no-same-owner
+sudo bash /opt/qqfarm/deploy/install_ubuntu.sh
+```
+
+在服务器上运行 `sudo cat /var/lib/qqfarm/initial-password.txt` 查看首次登录密码。在自己的电脑上开一个终端，把下面的用户名和地址换成服务器的实际值：
 
 ```bash
 ssh -N -L 8790:127.0.0.1:8790 用户名@服务器地址
 ```
 
-随后在自己电脑打开 <http://127.0.0.1:8790>。**反向代理不是必需的**；如果希望通过公网域名访问，再自行配置 HTTPS 反代。
-
-Ubuntu 的后台服务及反代配置见 [部署说明](docs/网页部署说明.md)。
+保持 SSH 窗口打开，在浏览器访问 <http://127.0.0.1:8790>。更新、备份和可选的 HTTPS 反代配置见[部署说明](docs/网页部署说明.md)。
 
 ## 源码结构
 
@@ -84,7 +78,7 @@ frontend/src/      Vue 网页和界面逻辑
 tests/            后端测试
 frontend/tests/   前端测试
 deploy/           Ubuntu 服务与可选反代配置
-scripts/          服务器打包脚本
+scripts/          本机启动与服务器打包脚本
 docs/             部署说明与更新记录
 licenses/         第三方许可证
 ```
@@ -106,7 +100,7 @@ npm --prefix frontend run build
 
 ### 打包
 
-完成[源码安装](#快速使用)后，运行以下对应平台的命令。
+在源码目录完成[首次启动](#本机快速开始)后，运行对应平台的命令。
 
 ```powershell
 .\.venv\Scripts\python.exe scripts/package_server.py
