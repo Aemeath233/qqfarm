@@ -8,16 +8,25 @@
 
 ## 快速使用
 
-安装 [uv](https://docs.astral.sh/uv/getting-started/installation/) 和 Git，然后执行：
+安装 Python 3.12 或更新版本。在 GitHub 顶部选择 **Code → Download ZIP**，解压后进入项目目录。使用 Git 的读者也可以克隆仓库。
 
-```bash
-git clone https://github.com/Aemeath233/qqfarm.git
-cd qqfarm
-uv sync --locked --no-dev
-uv run --locked --no-dev qqfarm-web
+**Windows（PowerShell）**
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install .
+.\.venv\Scripts\qqfarm-web.exe
 ```
 
-uv 会按项目要求准备 Python 3.12 和依赖。仓库已包含构建好的网页，直接运行不需要安装 Node.js。
+**Linux**
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install .
+.venv/bin/qqfarm-web
+```
+
+Ubuntu 上如缺少 venv 模块，可先安装 `python3-venv`。仓库包含构建好的网页，运行时只需要 Python 环境。
 
 1. 打开 **<http://127.0.0.1:8790>**。
 2. 从 `data/server/initial-password.txt` 读取首次生成的管理密码，登录网页。
@@ -76,9 +85,11 @@ tests/            后端测试
 frontend/tests/   前端测试
 deploy/           Ubuntu 服务与可选反代配置
 scripts/          服务器打包脚本
-docs/             使用、部署与审查记录
+docs/             部署说明与更新记录
 licenses/         第三方许可证
 ```
+
+`pyproject.toml` 定义 Python 版本要求、依赖和 `qqfarm-web` 启动命令。`uv.lock` 供开发和 GitHub Actions 复现测试环境。版本变化见[更新记录](docs/changes.md)。
 
 运行数据保存在 `data/server/`，不提交到 Git。SAZ 含有临时授权信息，请保管好；程序不保存上传的原始 SAZ，运行会话会加密保存。
 
@@ -95,8 +106,14 @@ npm --prefix frontend run build
 
 ### 打包
 
+完成[源码安装](#快速使用)后，运行以下对应平台的命令。
+
+```powershell
+.\.venv\Scripts\python.exe scripts/package_server.py
+```
+
 ```bash
-uv run --locked --no-dev python scripts/package_server.py
+.venv/bin/python scripts/package_server.py
 ```
 
 输出 `dist/qqfarm-web-0.6.15-server.zip`，不含运行数据、密码或抓包文件。

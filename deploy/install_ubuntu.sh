@@ -12,16 +12,8 @@ if [[ "$QQFARM_PROJECT_DIR" != /opt/qqfarm ]]; then
     exit 1
 fi
 
-QQFARM_UV_BIN="$(command -v uv || true)"
-if [[ -z "$QQFARM_UV_BIN" && -x /root/.local/bin/uv ]]; then
-    QQFARM_UV_BIN=/root/.local/bin/uv
-fi
-if [[ -z "$QQFARM_UV_BIN" ]]; then
-    echo "请先安装 uv，再执行本脚本。" >&2
-    exit 1
-fi
-
-"$QQFARM_UV_BIN" sync --project "$QQFARM_PROJECT_DIR" --locked --no-dev --python /usr/bin/python3
+/usr/bin/python3 -m venv "$QQFARM_PROJECT_DIR/.venv"
+"$QQFARM_PROJECT_DIR/.venv/bin/python" -m pip install "$QQFARM_PROJECT_DIR"
 if ! id qqfarm >/dev/null 2>&1; then
     useradd --system --user-group --home-dir /var/lib/qqfarm --shell /usr/sbin/nologin qqfarm
 fi

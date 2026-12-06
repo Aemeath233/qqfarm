@@ -26,3 +26,11 @@ jobs:
         working-directory: frontend
       - run: npm run build
         working-directory: frontend
+      - name: Verify pip installation from the server package
+        run: |
+          .venv/bin/python scripts/package_server.py
+          .venv/bin/python -m zipfile -e dist/qqfarm-web-*-server.zip "$RUNNER_TEMP/qqfarm-server"
+          .venv/bin/python -m venv "$RUNNER_TEMP/qqfarm-pip"
+          "$RUNNER_TEMP/qqfarm-pip/bin/python" -m pip install "$RUNNER_TEMP/qqfarm-server/qqfarm"
+          "$RUNNER_TEMP/qqfarm-pip/bin/python" -m pip check
+          "$RUNNER_TEMP/qqfarm-pip/bin/qqfarm-web" --help

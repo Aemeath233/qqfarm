@@ -1,6 +1,5 @@
 .env
 .env.*
-!.env.example
 .venv/
 data/
 dist/

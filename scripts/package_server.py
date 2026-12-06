@@ -35,17 +35,12 @@ def main():
         root / name
         for name in (
             "pyproject.toml",
-            "uv.lock",
             "LICENSE",
             "README.md",
             "THIRD_PARTY.md",
             "licenses/plant-catalog-MIT.txt",
             "licenses/tsdk-wasm-MIT.txt",
-            ".env.example",
             "docs/网页部署说明.md",
-            "docs/server-helper.md",
-            "docs/code-review-20261013-v061.md",
-            "docs/code-review-20261015-v066.md",
             "docs/changes.md",
         )
     ]
