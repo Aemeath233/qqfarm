@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-一个单账号的 QQ 农场挂机工具，使用浏览器操作。可以在自己的电脑运行，也可以在服务器上长期开着。当前版本 **0.6.15**。
+一个单账号的 QQ 农场挂机工具，使用浏览器操作。可以在自己的电脑运行，也可以在服务器上长期开着。当前版本 **0.6.16**。
 
 ## 本机快速开始
 
@@ -110,7 +110,7 @@ npm --prefix frontend run build
 .venv/bin/python scripts/package_server.py
 ```
 
-输出 `dist/qqfarm-web-0.6.15-server.zip`，不含运行数据、密码或抓包文件。
+输出 `dist/qqfarm-web-0.6.16-server.zip`，不含运行数据、密码或抓包文件。
 
 ## 许可证
 

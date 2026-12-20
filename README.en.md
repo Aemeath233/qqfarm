@@ -2,7 +2,7 @@
 
 [简体中文](README.md)
 
-A browser-based assistant for a single QQ Farm account. Run it on your computer or keep it running on a server. Current version **0.6.15**.
+A browser-based assistant for a single QQ Farm account. Run it on your computer or keep it running on a server. Current version **0.6.16**.
 
 ## Quick start
 
@@ -114,7 +114,7 @@ Linux:
 .venv/bin/python scripts/package_server.py
 ```
 
-The resulting `dist/qqfarm-web-0.6.15-server.zip` contains the server, built dashboard, and deployment files.
+The resulting `dist/qqfarm-web-0.6.16-server.zip` contains the server, built dashboard, and deployment files.
 
 ## License
 

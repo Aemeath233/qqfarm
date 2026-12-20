@@ -39,9 +39,32 @@ for seed_id, item in ITEMS.items():
         }
 
 
+CURRENCY_NAMES = {
+    1001: "金币",
+    1002: "点券",
+    1004: "钻石",
+    1005: "金豆豆",
+}
+
+
 def plant(seed_id):
     """Return static metadata or conservative metadata inferred from a seed item."""
-    return PLANTS.get(seed_id, INFERRED_PLANTS.get(seed_id, {}))
+    if seed_id in PLANTS:
+        return PLANTS[seed_id]
+    if seed_id in INFERRED_PLANTS:
+        return INFERRED_PLANTS[seed_id]
+    if 20_000 <= seed_id < 30_000:
+        return {
+            "seed_id": seed_id,
+            "plant_id": 1_000_000 + seed_id,
+            "fruit_id": seed_id + 20_000,
+            "name": ITEMS.get(seed_id, {}).get("name", f"未知种子 {seed_id}").removesuffix("种子"),
+            "land_level_need": 0,
+            "plot_size": 1,
+            "inventory_only": True,
+            "layout_inferred": True,
+        }
+    return {}
 
 
 def inventory(payload):
@@ -51,15 +74,22 @@ def inventory(payload):
         f = wire.parse(value)
         item_id, count = models.item(value)
         uid = wire.number(f, 6)
+        tab = wire.number(f, 12)
         meta = ITEMS.get(item_id, {})
         rows.append(
             {
                 "id": item_id,
                 "count": count,
                 "uid": uid,
+                "tab": tab,
                 "name": meta.get("name", f"物品 {item_id}"),
                 "type": meta.get("type", 0),
-                "sellable": meta.get("type") == 6 and meta.get("sell_verified", True),
+                "sellable": (
+                    meta.get("type") == 6
+                    and meta.get("sell_verified", True)
+                    and tab != 2
+                    and item_id < 1_000_000
+                ),
                 "base_sell_price": meta.get("base_sell_price", 0),
             }
         )
@@ -110,6 +140,23 @@ def seeds(payload, bag=None, *, layouts=None):
                     "inventory": bag.get(seed_id, 0),
                 }
             )
+    seen = {row["seed_id"] for row in rows}
+    for seed_id, count in sorted(bag.items()):
+        if 20_000 <= seed_id < 30_000 and count > 0 and seed_id not in seen:
+            meta = plant(seed_id)
+            rows.append(
+                {
+                    **meta,
+                    "goods_id": 0,
+                    "price": 0,
+                    "pack_count": 1,
+                    "unlocked": True,
+                    "required_level": meta.get("land_level_need", 0),
+                    "limit": 0,
+                    "bought": 0,
+                    "inventory": count,
+                }
+            )
     for row in rows:
         size = (layouts or {}).get(row["seed_id"])
         if row.get("layout_inferred") and size in {1, 2}:
@@ -132,6 +179,7 @@ def tasks(payload, *, nested=True):
                     "total": required,
                     "claimed": bool(wire.number(f, 3)),
                     "unlocked": bool(wire.number(f, 4)),
+                    "share_multiple": wire.number(f, 7),
                     "type": wire.number(f, 10),
                     "claimable": bool(
                         required > 0
@@ -178,3 +226,50 @@ def limits(payload, tag=2):
         f = wire.parse(value)
         result[wire.number(f, 1)] = {"used": wire.number(f, 2), "maximum": wire.number(f, 3)}
     return result
+
+
+def rare_shop(payload, bag=None):
+    bag = bag or {}
+    root = wire.parse(payload)
+    refresh_id = wire.number(root, 1)
+    meta = wire.parse(wire.data(root, 4)) if root.get(4) else {}
+    next_refresh_at = wire.number(meta, 4) if meta else 0
+    items = []
+    for value in root.get(2, []):
+        f = wire.parse(value)
+        slot_id = wire.number(f, 1)
+        item_id = wire.number(f, 2)
+        remaining = wire.number(f, 3)
+        currency_id = wire.number(f, 4)
+        price = wire.number(f, 5)
+        recommended = bool(wire.number(f, 6))
+        limit = wire.number(f, 7)
+        discount = wire.string(f, 8)
+        meta_plant = plant(item_id)
+        name = (
+            meta_plant.get("name")
+            or ITEMS.get(item_id, {}).get("name")
+            or f"稀有种子 {item_id}"
+        )
+        items.append(
+            {
+                "slot_id": slot_id,
+                "item_id": item_id,
+                "name": name,
+                "remaining": remaining,
+                "limit": limit,
+                "currency_id": currency_id,
+                "currency_name": CURRENCY_NAMES.get(currency_id, f"货币 {currency_id}"),
+                "is_gold": currency_id == 1001,
+                "price": price,
+                "recommended": recommended,
+                "discount": discount,
+                "inventory": bag.get(item_id, 0),
+            }
+        )
+    return {
+        "shop_id": 8,
+        "refresh_id": refresh_id,
+        "next_refresh_at": next_refresh_at,
+        "items": items,
+    }

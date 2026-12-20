@@ -64,6 +64,11 @@ class LoginInput(BaseModel):
     password: SecretStr
 
 
+class ChangePasswordInput(BaseModel):
+    current_password: SecretStr
+    new_password: SecretStr
+
+
 class AuthorizationInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     code: SecretStr
@@ -133,6 +138,12 @@ class SellInput(BaseModel):
 
 class ClaimInput(BaseModel):
     task_id: int | None = None
+    use_share: bool | None = None
+
+
+class RareBuyInput(BaseModel):
+    slot_id: int | None = Field(default=None, gt=0)
+    count: int | None = Field(default=None, gt=0, le=1000)
 
 
 class FriendInput(BaseModel):
@@ -146,36 +157,72 @@ def password_hash(password, salt):
 
 class WebAuth:
     def __init__(self, root, password=None):
-        path = root / "admin.json"
-        if not path.exists():
+        self.root = root
+        self.path = root / "admin.json"
+        if not self.path.exists():
             password = password or secrets.token_urlsafe(18)
             if len(password) < 12:
                 raise FarmError("管理密码至少12位。")
             salt = secrets.token_hex(16)
-            path.write_text(json.dumps({"salt": salt, "hash": password_hash(password, salt)}))
-            path.chmod(0o600)
+            self.path.write_text(json.dumps({"salt": salt, "hash": password_hash(password, salt)}))
+            self.path.chmod(0o600)
             if not os.getenv("FARM_ADMIN_PASSWORD"):
                 initial = root / "initial-password.txt"
                 initial.write_text(password, encoding="utf-8")
                 initial.chmod(0o600)
-        self.password = json.loads(path.read_text())
+        self.password = json.loads(self.path.read_text())
         self.sessions = {}
         self.attempts = {}
 
-    def login(self, password, ip):
-        recent = [t for t in self.attempts.get(ip, []) if time.monotonic() - t < 60]
+    def _record_attempt(self, ip):
+        now = time.monotonic()
+        if len(self.attempts) > 64:
+            self.attempts = {
+                key: [t for t in times if now - t < 60]
+                for key, times in self.attempts.items()
+                if any(now - t < 60 for t in times)
+            }
+        recent = [t for t in self.attempts.get(ip, []) if now - t < 60]
         self.attempts[ip] = recent
         if len(recent) >= 5:
             raise HTTPException(429, "尝试过多，请稍后再试")
-        recent.append(time.monotonic())
-        if len(password) > 512 or not hmac.compare_digest(
+        recent.append(now)
+
+    def _verify_password(self, password):
+        return len(password) <= 512 and hmac.compare_digest(
             password_hash(password, self.password["salt"]), self.password["hash"]
-        ):
-            raise HTTPException(401, "管理密码不正确")
+        )
+
+    def _issue_session(self):
         token = secrets.token_urlsafe(32)
         self.sessions = {k: v for k, v in self.sessions.items() if v > time.time()}
         self.sessions[token] = time.time() + 8 * 3600
         return token
+
+    def login(self, password, ip):
+        self._record_attempt(ip)
+        if not self._verify_password(password):
+            raise HTTPException(401, "管理密码不正确")
+        return self._issue_session()
+
+    def change_password(self, current_password, new_password, ip):
+        self._record_attempt(ip)
+        if not self._verify_password(current_password):
+            raise HTTPException(401, "当前密码不正确")
+        if not 12 <= len(new_password) <= 512:
+            raise FarmError("新管理密码需为 12 到 512 位。")
+        salt = secrets.token_hex(16)
+        payload = {"salt": salt, "hash": password_hash(new_password, salt)}
+        temporary = self.root / "admin.tmp"
+        temporary.write_text(json.dumps(payload), encoding="utf-8")
+        temporary.chmod(0o600)
+        temporary.replace(self.path)
+        self.password = payload
+        initial = self.root / "initial-password.txt"
+        if initial.exists():
+            initial.unlink()
+        self.sessions = {}
+        return self._issue_session()
 
     def check(self, request):
         token = request.cookies.get("farm_session", "")
@@ -204,7 +251,11 @@ def create_app(root, *, password=None, service=None):
     async def security(request, call_next):
         if request.url.path.startswith("/api/"):
             try:
-                if request.url.path in {"/api/login", "/api/authorization/saz"} and (
+                if request.url.path in {
+                    "/api/login",
+                    "/api/password",
+                    "/api/authorization/saz",
+                } and (
                     request.url.scheme != "https"
                     and request.url.hostname not in {"localhost", "127.0.0.1", "::1"}
                 ):
@@ -234,9 +285,12 @@ def create_app(root, *, password=None, service=None):
             except HTTPException as exc:
                 return JSONResponse({"message": exc.detail}, status_code=exc.status_code)
         response = await call_next(request)
-        response.headers["Cache-Control"] = (
-            "no-store" if request.url.path.startswith("/api/") else "no-cache"
-        )
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        elif request.url.path.startswith("/assets/"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            response.headers["Cache-Control"] = "no-cache"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Frame-Options"] = "DENY"
@@ -271,6 +325,24 @@ def create_app(root, *, password=None, service=None):
         )
         return response
 
+    @app.post("/api/password")
+    async def change_password(value: ChangePasswordInput, request: Request):
+        token = auth.change_password(
+            value.current_password.get_secret_value(),
+            value.new_password.get_secret_value(),
+            request.client.host if request.client else "local",
+        )
+        response = JSONResponse({"ok": True})
+        response.set_cookie(
+            "farm_session",
+            token,
+            httponly=True,
+            secure=request.url.scheme == "https",
+            samesite="strict",
+            max_age=8 * 3600,
+        )
+        return response
+
     @app.post("/api/logout")
     async def logout(request: Request):
         auth.sessions.pop(request.cookies.get("farm_session", ""), None)
@@ -283,14 +355,32 @@ def create_app(root, *, password=None, service=None):
         return service.view()
 
     @app.get("/api/logs")
-    async def logs(after: int = 0):
+    async def logs(
+        after: int = 0,
+        scope: Literal["all", "business", "errors"] = "all",
+        limit: int = 100,
+    ):
         if after < 0:
             raise HTTPException(400, "游标无效")
-        rows = service.audit.db.execute(
+        if not 1 <= limit <= 300:
+            raise HTTPException(400, "条数无效")
+        where = ["id>?"]
+        params = [after]
+        if scope == "business":
+            where.append(
+                "operation NOT IN ('heartbeat','action_delay','round',"
+                "'item_change','friend_visit_leave')"
+            )
+            where.append("NOT (operation LIKE 'rpc_%' AND state IN ('started','success'))")
+        elif scope == "errors":
+            where.append(
+                "state IN ('failed','unknown','rejected','stopped','unconfirmed','unavailable')"
+            )
+        query = (
             "SELECT id,at,operation,state,details FROM operations "
-            "WHERE id>? ORDER BY id DESC LIMIT 100",
-            (after,),
-        ).fetchall()
+            f"WHERE {' AND '.join(where)} ORDER BY id DESC LIMIT ?"
+        )
+        rows = service.audit.db.execute(query, (*params, limit)).fetchall()
         return [
             {"id": r[0], "at": r[1], "operation": r[2], "state": r[3], "details": json.loads(r[4])}
             for r in rows
@@ -435,7 +525,19 @@ def create_app(root, *, password=None, service=None):
 
     @app.post("/api/tasks/claim")
     async def claim(value: ClaimInput, request: Request):
-        return await mutation(request, "claim", task_id=value.task_id)
+        return await mutation(
+            request, "claim", task_id=value.task_id, use_share=value.use_share
+        )
+
+    @app.post("/api/share/daily")
+    async def daily_share(request: Request):
+        return await mutation(request, "daily_share")
+
+    @app.post("/api/shop/rare/buy")
+    async def rare_buy(value: RareBuyInput, request: Request):
+        return await mutation(
+            request, "rare_buy", slot_id=value.slot_id, count=value.count
+        )
 
     @app.post("/api/friends/action")
     async def friend(value: FriendInput, request: Request):

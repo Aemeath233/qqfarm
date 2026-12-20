@@ -20,6 +20,7 @@ ITEM = "gamepb.itempb.ItemService"
 FRIEND = "gamepb.friendpb.FriendService"
 VISIT = "gamepb.visitpb.VisitService"
 TASK = "gamepb.taskpb.TaskService"
+SHARE = "gamepb.sharepb.ShareService"
 ALLOWED = {
     (USER, "Login"),
     (USER, "PlayerLogin"),
@@ -28,6 +29,8 @@ ALLOWED = {
     (ITEM, "Bag"),
     (SHOP, "ShopInfo"),
     (SHOP, "BuyGoods"),
+    (SHOP, "RefreshShopInfo"),
+    (SHOP, "RefreshShopBuy"),
     (PLANT, "Harvest"),
     (PLANT, "RemovePlant"),
     (PLANT, "Plant"),
@@ -46,10 +49,14 @@ ALLOWED = {
     (TASK, "TaskInfo"),
     (TASK, "ClaimTaskReward"),
     (TASK, "BatchClaimTaskReward"),
+    (SHARE, "CheckCanShare"),
+    (SHARE, "ReportShare"),
+    (SHARE, "ClaimShareReward"),
     (ITEM, "Sell"),
 }
 WRITES = {
     "BuyGoods",
+    "RefreshShopBuy",
     "Harvest",
     "RemovePlant",
     "Plant",
@@ -62,6 +69,8 @@ WRITES = {
     "PutWeeds",
     "ClaimTaskReward",
     "BatchClaimTaskReward",
+    "ReportShare",
+    "ClaimShareReward",
     "Sell",
 }
 
@@ -119,6 +128,7 @@ class GameClient:
         self.gold = 0
         self.player_name = ""
         self.player_level = 0
+        self.rare_shop_dirty = False
 
     @property
     def allow_writes(self):
@@ -381,6 +391,10 @@ class GameClient:
         if "Kickout" in name:
             self.disconnect_reason = "server_kickout"
             raise FarmError("游戏要求下线。")
+        if name == "gamepb.shoppb.RefreshShopNotify":
+            self.rare_shop_dirty = True
+            self.audit.record("rare_shop", "received", event="RefreshShopNotify")
+            return
         if name == "gamepb.itempb.ItemNotify":
             fields = wire.parse(wire.data(event, 2))
             for value in fields.get(1, []):

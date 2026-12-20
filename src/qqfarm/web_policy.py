@@ -22,6 +22,10 @@ class Policy(BaseModel):
     auto_claim: bool = False
     auto_sell: bool = False
     auto_care: bool = False
+    auto_daily_share: bool = False
+    share_task_multiplier: bool = False
+    auto_buy_rare_seeds: bool = False
+    rare_shop_budget: int = Field(default=500_000, ge=0, le=100_000_000)
     reward_check_interval: int = Field(default=14400, ge=60, le=86400)
     random_action_delays: bool = True
     action_delay_min: float = Field(default=1, ge=1, le=10)

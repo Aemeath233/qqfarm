@@ -51,6 +51,14 @@ export function validatePolicy(value) {
     }
   }
   if (
+    value.rare_shop_budget !== undefined &&
+    (!Number.isInteger(value.rare_shop_budget) ||
+      value.rare_shop_budget < 0 ||
+      value.rare_shop_budget > 100000000)
+  ) {
+    throw new Error("稀有商店金币预算应为 0 到 100000000 之间的整数");
+  }
+  if (
     ![value.action_delay_min, value.action_delay_max].every(
       (v) => typeof v === "number" && Number.isFinite(v) && v >= 1 && v <= 10,
     ) ||

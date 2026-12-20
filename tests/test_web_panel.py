@@ -562,3 +562,315 @@ def test_daily_quotas_stop_both_local_full_and_game_rejected_actions(tmp_path):
         assert service.limited_ids(10004, [1]) == []
     finally:
         service.audit.close()
+
+
+def test_logs_scope_filters_heartbeat_noise_and_errors(panel):
+    service, client = panel
+    authenticate(client)
+    service.audit.record("heartbeat", "acknowledged", rtt_ms=12.5)
+    service.audit.record("rpc_Heartbeat", "started", seq=1)
+    service.audit.record("rpc_Heartbeat", "success", seq=1)
+    service.audit.record("action_delay", "waiting", seconds=1.5)
+    service.audit.record("plant", "confirmed", land=1, seed=20002)
+    service.audit.record("rpc_Plant", "rejected", code=1001, message="fail")
+    service.audit.record("harvest_verification", "unknown", plots=[2])
+
+    business = client.get("/api/logs?scope=business").json()
+    business_ops = [(row["operation"], row["state"]) for row in business]
+    assert ("plant", "confirmed") in business_ops
+    assert ("rpc_Plant", "rejected") in business_ops
+    assert ("harvest_verification", "unknown") in business_ops
+    assert all(row["operation"] != "heartbeat" for row in business)
+    assert all(row["operation"] != "action_delay" for row in business)
+    assert all(
+        not (row["operation"].startswith("rpc_") and row["state"] in {"started", "success"})
+        for row in business
+    )
+
+    errors = client.get("/api/logs?scope=errors").json()
+    error_ops = {(row["operation"], row["state"]) for row in errors}
+    assert error_ops == {("rpc_Plant", "rejected"), ("harvest_verification", "unknown")}
+
+    all_logs = client.get("/api/logs?scope=all").json()
+    assert len(all_logs) == 7
+    assert client.get("/api/logs?limit=0").status_code == 400
+
+
+def test_password_change_updates_credentials_and_removes_initial_file(panel):
+    service, client = panel
+    initial = service.root / "initial-password.txt"
+    initial.write_text(PASSWORD, encoding="utf-8")
+    authenticate(client)
+
+    wrong = client.post(
+        "/api/password",
+        headers=HEADERS,
+        json={"current_password": "wrong-password", "new_password": "brand-new-password-123"},
+    )
+    assert wrong.status_code == 401
+
+    short = client.post(
+        "/api/password",
+        headers=HEADERS,
+        json={"current_password": PASSWORD, "new_password": "short"},
+    )
+    assert short.status_code == 409
+
+    ok = client.post(
+        "/api/password",
+        headers=HEADERS,
+        json={"current_password": PASSWORD, "new_password": "brand-new-password-123"},
+    )
+    assert ok.status_code == 200
+    assert not initial.exists()
+
+    # Reload app from persisted admin.json to verify rotation survives restart
+    with TestClient(create_app(service.root), base_url="http://localhost") as restarted:
+        old_login = restarted.post("/api/login", headers=HEADERS, json={"password": PASSWORD})
+        assert old_login.status_code == 401
+        new_login = restarted.post(
+            "/api/login", headers=HEADERS, json={"password": "brand-new-password-123"}
+        )
+        assert new_login.status_code == 200
+
+
+def test_view_exposes_land_care_flags_and_omits_legacy_verification(tmp_path):
+    from qqfarm import models
+
+    service = FarmService(tmp_path)
+    try:
+        plot_msg = wire.blob(
+            1,
+            wire.uint(1, 1)
+            + wire.uint(2, 1)
+            + wire.blob(
+                10,
+                wire.uint(1, 1020002)
+                + wire.text(2, "白萝卜")
+                + wire.blob(4, wire.uint(1, 1) + wire.uint(2, 100))
+                + wire.blob(4, wire.uint(1, 6) + wire.uint(2, 500))
+                + wire.uint(6, 1)
+                + wire.packed(12, [10, 11])
+                + wire.packed(13, [20]),
+            ),
+        )
+        service.rows = {1: models.lands(plot_msg)[0]}
+        view = service.view()
+        assert "verification" not in view
+        assert not (tmp_path / "farm-session.enc").exists()
+        assert not (tmp_path / "session-key").exists()
+        land = view["lands"][0]
+        assert land["dry"] is True
+        assert land["weeds"] == 2
+        assert land["insects"] == 1
+        assert land["planted_at"] == 100
+        assert view["friend_stats"]["all_time"] == {}
+    finally:
+        service.audit.close()
+
+
+def growth_task(task_id, *, progress=126, total=126, share_multiple=3):
+    return (
+        wire.uint(1, task_id)
+        + wire.uint(2, progress)
+        + wire.uint(4, 1)
+        + wire.uint(6, total)
+        + wire.uint(7, share_multiple)
+        + wire.text(9, f"成长任务 {task_id}")
+        + wire.uint(10, 1)
+    )
+
+
+async def test_growth_task_claim_confirms_when_replaced_by_next_milestone(tmp_path):
+    service = FarmService(tmp_path)
+    before = wire.blob(1, wire.blob(3, growth_task(101034)))
+    after = wire.blob(1, wire.uint(1, 1001) + wire.uint(2, 548100)) + wire.blob(
+        2, wire.blob(3, growth_task(101035, progress=12, total=13))
+    )
+
+    async def rpc(_service, method, body=b""):
+        if method == "TaskInfo":
+            return before
+        assert method == "ClaimTaskReward"
+        f = wire.parse(body)
+        assert wire.number(f, 1) == 101034 and wire.number(f, 2) == 0
+        return after
+
+    service.client = SimpleNamespace(closed=False, fault=None, rpc=AsyncMock(side_effect=rpc))
+    try:
+        await service.claim_locked(101034)
+        assert service.metrics["claimed"] == 1
+        assert [t["id"] for t in service.tasks] == [101035]
+    finally:
+        service.audit.close()
+
+
+async def test_growth_task_share_claim_sends_report_share_and_multiplier_flag(tmp_path):
+    service = FarmService(tmp_path)
+    before = wire.blob(1, wire.blob(3, growth_task(101034, share_multiple=3)))
+    after = wire.blob(1, wire.uint(1, 1001) + wire.uint(2, 1644300)) + wire.blob(
+        2, wire.blob(3, growth_task(101035, progress=12, total=13))
+    )
+    calls = []
+
+    async def rpc(_service, method, body=b""):
+        calls.append((method, body))
+        if method == "TaskInfo":
+            return before
+        if method == "CheckCanShare":
+            return wire.uint(1, 1)
+        if method == "ReportShare":
+            f = wire.parse(body)
+            assert wire.number(f, 1) == 5
+            assert wire.data(f, 2) == wire.packed(2, [101034])[2:]
+            assert wire.number(f, 4) == 68
+            return b""
+        assert method == "ClaimTaskReward"
+        f = wire.parse(body)
+        assert wire.number(f, 1) == 101034 and wire.number(f, 2) == 1
+        return after
+
+    service.client = SimpleNamespace(closed=False, fault=None, rpc=AsyncMock(side_effect=rpc))
+    try:
+        await service.claim_locked(101034, use_share=True)
+        assert [m for m, _ in calls] == [
+            "TaskInfo",
+            "CheckCanShare",
+            "ReportShare",
+            "ClaimTaskReward",
+        ]
+        assert service.metrics["claimed"] == 1
+    finally:
+        service.audit.close()
+
+
+async def test_daily_share_claims_once_per_beijing_day(tmp_path):
+    service = FarmService(tmp_path)
+    calls = []
+
+    async def rpc(_service, method, body=b""):
+        calls.append(method)
+        if method == "CheckCanShare":
+            return wire.uint(1, 1)
+        if method == "ReportShare":
+            f = wire.parse(body)
+            assert wire.number(f, 1) == 1 and wire.number(f, 4) == 75
+            return wire.blob(1, wire.uint(1, 1) + wire.blob(2, wire.uint(1, 1)))
+        if method == "ClaimShareReward":
+            assert wire.number(wire.parse(body), 1) == 1
+            return wire.blob(1, wire.uint(1, 100003) + wire.uint(2, 5)) + wire.blob(
+                2, wire.uint(1, 1) + wire.blob(2, wire.uint(1, 1) + wire.uint(2, 1))
+            )
+        assert method == "Bag"
+        return wire.blob(1, wire.blob(1, wire.uint(1, 100003) + wire.uint(2, 5)))
+
+    service.client = SimpleNamespace(
+        closed=False, fault=None, server_now=lambda: 1797688000, rpc=AsyncMock(side_effect=rpc)
+    )
+    try:
+        assert await service.daily_share_locked() is True
+        assert service.daily_action_done("daily_share", 1797688000) is True
+        assert await service.daily_share_locked() is False
+        assert calls == ["CheckCanShare", "ReportShare", "ClaimShareReward", "Bag"]
+    finally:
+        service.audit.close()
+
+
+def rare_shop_payload():
+    gold_slot_1 = (
+        wire.uint(1, 1)
+        + wire.uint(2, 20243)
+        + wire.uint(3, 6)
+        + wire.uint(4, 1001)
+        + wire.uint(5, 40000)
+        + wire.uint(7, 6)
+    )
+    gold_slot_2 = (
+        wire.uint(1, 2)
+        + wire.uint(2, 20249)
+        + wire.uint(3, 5)
+        + wire.uint(4, 1001)
+        + wire.uint(5, 25000)
+        + wire.uint(7, 5)
+    )
+    diamond_slot = (
+        wire.uint(1, 4)
+        + wire.uint(2, 29004)
+        + wire.uint(3, 1)
+        + wire.uint(4, 1004)
+        + wire.uint(5, 12)
+        + wire.uint(6, 1)
+        + wire.uint(7, 1)
+        + wire.text(8, "7.5")
+    )
+    return (
+        wire.uint(1, 1)
+        + wire.blob(2, gold_slot_1)
+        + wire.blob(2, gold_slot_2)
+        + wire.blob(2, diamond_slot)
+        + wire.blob(4, wire.uint(4, 1797782400))
+    )
+
+
+async def test_rare_shop_buys_only_gold_within_budget_and_blocks_diamonds(tmp_path):
+    service = FarmService(tmp_path)
+    service.policy = Policy(auto_buy_rare_seeds=True, rare_shop_budget=150000)
+    bought_slots = []
+
+    async def rpc(_service, method, body=b""):
+        if method == "RefreshShopInfo":
+            assert wire.number(wire.parse(body), 1) == 8
+            return rare_shop_payload()
+        if method == "RefreshShopBuy":
+            f = wire.parse(body)
+            slot = wire.number(f, 3)
+            qty = wire.number(f, 4)
+            bought_slots.append((slot, qty))
+            assert slot != 4
+            seed_id = 20243 if slot == 1 else 20249
+            price = 40000 if slot == 1 else 25000
+            return wire.blob(2, wire.uint(1, seed_id) + wire.uint(2, qty)) + wire.blob(
+                3, wire.uint(1, 1001) + wire.uint(2, price * qty)
+            )
+        if method == "Bag":
+            return wire.blob(1, wire.blob(1, wire.uint(1, 20243) + wire.uint(2, 3)))
+        assert method == "ShopInfo"
+        return b""
+
+    service.client = SimpleNamespace(
+        closed=False, fault=None, gold=500000, rpc=AsyncMock(side_effect=rpc)
+    )
+    try:
+        with pytest.raises(FarmError, match="仅支持使用金币"):
+            await service.buy_rare_locked(slot_id=4, count=1)
+        assert bought_slots == []
+
+        assert await service.buy_rare_locked(auto=True) is True
+        # Budget 150000 fits 3x 40000 (120000) + 1x 25000 (25000) = 145000; diamond slot skipped.
+        assert bought_slots == [(1, 3), (2, 1)]
+        assert service.metrics["coins_spent"] == 145000
+        assert any(s["seed_id"] == 20243 and s["inventory"] == 3 for s in service.seeds)
+    finally:
+        service.audit.close()
+
+
+def test_uncatalogued_inventory_seeds_and_super_mutated_fruits():
+    from qqfarm import catalog
+
+    rows = catalog.seeds(b"", {22254: 5})
+    found = next(row for row in rows if row["seed_id"] == 22254)
+    assert found["inventory_only"] is True
+    assert found["unlocked"] is True
+    assert found["layout_inferred"] is True
+    assert found["inventory"] == 5
+
+    # Super-mutated fruit (tab=2 / id >= 1000000) must never be sellable for coins.
+    normal_fruit = wire.uint(1, 40516) + wire.uint(2, 10) + wire.uint(12, 1)
+    mutant_fruit = wire.uint(1, 1040176) + wire.uint(2, 3) + wire.uint(12, 2)
+    inv = catalog.inventory(
+        wire.blob(1, wire.blob(1, normal_fruit) + wire.blob(1, mutant_fruit))
+    )
+    by_id = {item["id"]: item for item in inv}
+    assert by_id[40516]["sellable"] is True
+    assert by_id[1040176]["sellable"] is False
+    assert by_id[1040176]["tab"] == 2

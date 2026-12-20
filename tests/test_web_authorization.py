@@ -95,3 +95,54 @@ def test_unmatched_login_reply_cannot_supply_freshness(tmp_path, options):
     details = inspect_authorization(path)
     assert not details["latest_login_complete"]
     assert details["captured_at"] is None
+
+
+def test_authorization_from_capture_parses_fresh_archive_once(tmp_path, monkeypatch):
+    from qqfarm import capture
+
+    path = tmp_path / "fresh-single-pass.saz"
+    template = wire.blob(5, wire.text(1, "1.14.2.15") + wire.text(2, "Windows"))
+    with ZipFile(path, "w") as archive:
+        archive.writestr(
+            "raw/1_c.txt",
+            "GET https://gate-obt.nqf.qq.com/prod/ws"
+            "?ver=1.14.2.15&os=Windows&code=private-test-code HTTP/1.1\r\n\r\n",
+        )
+        request = wire.encode_gate("gamepb.userpb.UserService", "Login", 1, 0, template)
+        meta = (
+            wire.text(1, "gamepb.userpb.UserService")
+            + wire.text(2, "Login")
+            + wire.uint(3, 2)
+            + wire.uint(4, 1)
+        )
+        reply = wire.blob(1, meta) + wire.blob(2, wire.blob(1, wire.uint(1, 123)))
+        stamp = datetime.now(UTC).isoformat()
+        records = b""
+        for outgoing, body in ((True, request), (False, reply)):
+            frame = b"\x82" + bytes([len(body)]) + body
+            direction = "Request" if outgoing else "Response"
+            records += (
+                f"{direction}-Length: {len(frame)}\r\nDoneRead: {stamp}\r\n\r\n".encode()
+                + frame
+                + b"\r\n"
+            )
+        archive.writestr("raw/1_w.txt", records)
+    calls = 0
+    real_sessions = capture.sessions
+
+    def counting_sessions(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_sessions(*args, **kwargs)
+
+    monkeypatch.setattr(capture, "sessions", counting_sessions)
+
+    class IdentityCrypto:
+        def decrypt(self, payload):
+            return payload
+
+    profile = capture.authorization_from_capture(path, IdentityCrypto(), max_age=300)
+    assert calls == 1
+    assert profile["code"] == "private-test-code"
+    assert profile["login_method"] == "Login"
+    assert profile["template"] == template

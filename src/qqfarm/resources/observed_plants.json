@@ -1,13 +1,25 @@
 {
-  "source": "本账号 2026-10-11 Plant 成功回包及种子库存变动；只记录已观察到的属性",
+  "source": "本账号 2026-10-11 及 2026-12-19 抓包 Plant/Bag/RefreshShopInfo 回包；只记录已观察到的属性",
   "plants": [
     {"seed_id":21032,"plant_id":1021032,"name":"琉璃宝荷","fruit_id":41032,"plot_size":2,"inventory_only":true,"supported_land_levels":[5]},
-    {"seed_id":29004,"plant_id":1029004,"name":"泡泡棉花糖","fruit_id":49004,"plot_size":2,"inventory_only":true,"supported_land_levels":[5]}
+    {"seed_id":29004,"plant_id":1029004,"name":"泡泡棉花糖","fruit_id":49004,"plot_size":2,"inventory_only":true,"supported_land_levels":[5]},
+    {"seed_id":20243,"plant_id":1020243,"name":"芹叶铁线莲","fruit_id":40243,"plot_size":1,"inventory_only":true,"layout_inferred":true},
+    {"seed_id":29003,"plant_id":1029003,"name":"星语铃花","fruit_id":49003,"plot_size":2,"inventory_only":true,"supported_land_levels":[5]},
+    {"seed_id":21072,"plant_id":1021072,"name":"寒兰","fruit_id":41072,"plot_size":1,"inventory_only":true},
+    {"seed_id":20516,"plant_id":1020516,"name":"狗尾草","fruit_id":40516,"plot_size":1,"inventory_only":true,"layout_inferred":true,"base_grow_seconds":43200}
   ],
   "items": [
     {"id":21032,"name":"琉璃宝荷种子","type":5,"base_sell_price":0},
     {"id":29004,"name":"泡泡棉花糖种子","type":5,"base_sell_price":0},
+    {"id":20243,"name":"芹叶铁线莲种子","type":5,"base_sell_price":0},
+    {"id":29003,"name":"星语铃花种子","type":5,"base_sell_price":0},
+    {"id":21072,"name":"寒兰种子","type":5,"base_sell_price":0},
+    {"id":20516,"name":"狗尾草种子","type":5,"base_sell_price":0},
     {"id":41032,"name":"琉璃宝荷","type":6,"base_sell_price":0,"sell_verified":false},
-    {"id":49004,"name":"泡泡棉花糖","type":6,"base_sell_price":0,"sell_verified":true}
+    {"id":49004,"name":"泡泡棉花糖","type":6,"base_sell_price":0,"sell_verified":true},
+    {"id":40243,"name":"芹叶铁线莲","type":6,"base_sell_price":0,"sell_verified":true},
+    {"id":49003,"name":"星语铃花","type":6,"base_sell_price":0,"sell_verified":true},
+    {"id":41072,"name":"寒兰","type":6,"base_sell_price":0,"sell_verified":true},
+    {"id":40516,"name":"狗尾草","type":6,"base_sell_price":240,"sell_verified":true}
   ]
 }

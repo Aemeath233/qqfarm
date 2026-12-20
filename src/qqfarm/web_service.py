@@ -8,7 +8,6 @@ from dataclasses import replace
 from pathlib import Path
 
 import aiohttp
-from cryptography.fernet import Fernet
 
 from qqfarm import __version__, catalog, models, wire
 from qqfarm.audit import Audit, InstanceLock, tag
@@ -16,6 +15,7 @@ from qqfarm.client import (
     FRIEND,
     ITEM,
     PLANT,
+    SHARE,
     SHOP,
     TASK,
     VISIT,
@@ -107,6 +107,11 @@ class FarmService:
         self.audit.db.execute(
             "CREATE INDEX IF NOT EXISTS manual_receipts_at ON manual_receipts(at)"
         )
+        self.audit.db.execute(
+            "CREATE TABLE IF NOT EXISTS daily_actions ("
+            "account TEXT, day TEXT, kind TEXT, at REAL NOT NULL, "
+            "PRIMARY KEY(account, day, kind))"
+        )
         self.audit.db.commit()
         self.friend_stats = FriendStats(self.audit.db)
         self.audit.on_record = self.record
@@ -115,11 +120,6 @@ class FarmService:
         # Mail support was retired in 0.6.1; retain every other saved setting.
         stored_policy.pop("auto_mail", None)
         self.policy = Policy.model_validate(stored_policy).with_simple_farm_defaults()
-        key = self.root / "session-key"
-        if not key.exists():
-            key.write_bytes(Fernet.generate_key())
-            key.chmod(0o600)
-        self.cipher = Fernet(key.read_bytes())
         self.guard = asyncio.Lock()
         self.login_guard = asyncio.Lock()
         self.stop = asyncio.Event()
@@ -139,6 +139,9 @@ class FarmService:
         self.last_effect_prune = 0.0
         self.friend_summary_at = 0
         self.task_note = ""
+        self.rare_shop = {"shop_id": 8, "refresh_id": 0, "next_refresh_at": 0, "items": []}
+        self.rare_shop_checked_at = 0.0
+        self.rare_shop_note = ""
         self.note = "尚未连接，请导入本账号农场授权"
         self.mode = "offline"
         self.rows = {}
@@ -235,8 +238,30 @@ class FarmService:
         now = self.client.server_now() if live else time.time()
         if self.client:
             self.player["gold"] = self.client.gold
-        statistics = self.friend_stats.snapshot(self.audit.account, now)
+        statistics = self.friend_stats.snapshot(self.audit.account, now, include_all_time=False)
         daily_blocks = self.friend_stats.daily_blocks(self.audit.account, now)
+        lands = []
+        for plot in self.rows.values():
+            root_plot = self.rows[plot.master_id] if plot.master_id in self.rows else plot
+            lands.append(
+                {
+                    "id": plot.id,
+                    "name": root_plot.plant_name or "空地",
+                    "status": "occupied" if plot.master_id else plot.status(now, allow_shared=True),
+                    "mature_at": root_plot.mature_at,
+                    "planted_at": min(
+                        (p.begin_time for p in root_plot.phases if p.begin_time > 0),
+                        default=None,
+                    ),
+                    "dry": root_plot.dry_num > 0,
+                    "weeds": len(root_plot.weed_owners),
+                    "insects": len(root_plot.insect_owners),
+                    "shared": plot.shared,
+                    "master_id": plot.master_id,
+                    "occupied_ids": list(plot.occupied_ids),
+                    "plot_size": plot.plot_size,
+                }
+            )
         return {
             "version": __version__,
             "capabilities": [
@@ -259,28 +284,7 @@ class FarmService:
             "player": self.player,
             "metrics": self.metrics,
             "policy": self.policy.model_dump(),
-            "lands": [
-                {
-                    "id": plot.id,
-                    "name": (
-                        self.rows[plot.master_id].plant_name
-                        if plot.master_id in self.rows
-                        else plot.plant_name
-                    )
-                    or "空地",
-                    "status": "occupied" if plot.master_id else plot.status(now, allow_shared=True),
-                    "mature_at": (
-                        self.rows[plot.master_id].mature_at
-                        if plot.master_id in self.rows
-                        else plot.mature_at
-                    ),
-                    "shared": plot.shared,
-                    "master_id": plot.master_id,
-                    "occupied_ids": list(plot.occupied_ids),
-                    "plot_size": plot.plot_size,
-                }
-                for plot in self.rows.values()
-            ],
+            "lands": lands,
             "seeds": self.seeds,
             "inventory": self.bag,
             "friends": [
@@ -289,6 +293,9 @@ class FarmService:
             ],
             "tasks": self.tasks,
             "task_note": self.task_note,
+            "rare_shop": self.rare_shop,
+            "rare_shop_note": self.rare_shop_note,
+            "daily_share_done": self.daily_action_done("daily_share", now),
             "limits": self.limits,
             "friend_stats": statistics,
             "friend_blocks": {
@@ -298,19 +305,12 @@ class FarmService:
             },
             "friend_daily_limits": daily_blocks,
             "friend_notes": self.friend_notes,
-            "friend_quota": self.friend_quotas(now),
+            "friend_quota": self.friend_quotas(
+                now, totals=statistics["totals"], daily_blocks=daily_blocks
+            ),
             "operations": list(self.operations.values()),
             "planting_decisions": self.planting_decisions,
             "heartbeat": self.client.heartbeat_stats.snapshot() if self.client else None,
-            "verification": {
-                "shop": "本账号抓包及服务端",
-                "fertilize": "本账号成功回包",
-                "sell": "本账号旧抓包成功回包",
-                "friend_weeds_insects": "本账号成功回包",
-                "claim_tasks": "2026-10-11 单个及批量领取成功回包",
-                "friend_help_steal": "2026-10-11 Farming 及采摘成功回包",
-                "large_plants": "2026-10-11 两种四格作物播种及关联地块成功回包",
-            },
         }
 
     def save_policy(self, value):
@@ -336,6 +336,9 @@ class FarmService:
         self.friend_cursor.clear()
         self.friend_summary_at = 0
         self.task_note = ""
+        self.rare_shop = {"shop_id": 8, "refresh_id": 0, "next_refresh_at": 0, "items": []}
+        self.rare_shop_checked_at = 0.0
+        self.rare_shop_note = ""
         self.limits.clear()
         self.planting_decisions = []
         self.planted_this_round.clear()
@@ -436,11 +439,6 @@ class FarmService:
                         }
                         await self.refresh_locked()
                         self.mode, self.note = "connected", "登录和心跳正常，自动操作尚未启动"
-                        # Never reuse a captured login code after a service restart.
-                        (self.root / "farm-session.enc").write_bytes(
-                            self.cipher.encrypt(json.dumps(profile).encode())
-                        )
-                        (self.root / "farm-session.enc").chmod(0o600)
                         self.observer = asyncio.create_task(self.observe())
                     except BaseException:
                         await self.disconnect()
@@ -518,6 +516,11 @@ class FarmService:
         )
         if include_rewards:
             await self.refresh_tasks_locked()
+            try:
+                await self.refresh_rare_shop_locked()
+            except (RPCError, wire.ProtocolError) as exc:
+                self.audit.record("rare_shop", "unavailable", error=type(exc).__name__)
+                self.rare_shop_note = "稀有商店暂时无法读取，不影响常规挂机。"
         ids = (self.profile or {}).get("friend_open_ids", [])
         try:
             if self.friends:
@@ -716,6 +719,49 @@ class FarmService:
                             self.task_note = (
                                 f"游戏拒绝任务请求（错误码 {exc.code}）；本轮跳过，种收继续。"
                             )
+                        if policy.auto_daily_share and not self.daily_action_done(
+                            "daily_share", c.server_now()
+                        ):
+                            try:
+                                await self.daily_share_locked()
+                            except RPCError as exc:
+                                self.audit.record(
+                                    "daily_share",
+                                    "unavailable",
+                                    code=exc.code,
+                                    message=exc.message,
+                                )
+                    if policy.auto_buy_rare_seeds:
+                        rare_due = (
+                            getattr(c, "rare_shop_dirty", False)
+                            or self.rare_shop_checked_at == 0
+                            or (
+                                self.rare_shop.get("next_refresh_at", 0) > 0
+                                and c.server_now() >= self.rare_shop["next_refresh_at"]
+                            )
+                            or (
+                                any(
+                                    item["is_gold"]
+                                    and item["remaining"] > 0
+                                    and c.gold >= item["price"]
+                                    for item in self.rare_shop.get("items", [])
+                                )
+                                and time.time() - self.rare_shop_checked_at >= 300
+                            )
+                        )
+                        if rare_due:
+                            try:
+                                await self.buy_rare_locked(auto=True)
+                            except RPCError as exc:
+                                self.audit.record(
+                                    "rare_buy",
+                                    "unavailable",
+                                    code=exc.code,
+                                    message=exc.message,
+                                )
+                                self.rare_shop_note = (
+                                    f"稀有商店请求被拒绝（错误码 {exc.code}），稍后重试。"
+                                )
                     friends_enabled = any(
                         getattr(policy, "friend_" + kind)
                         for kind in ("help", "steal", "insects", "weeds")
@@ -832,7 +878,19 @@ class FarmService:
                 if action == "sell":
                     await self.sell_locked(arguments.get("items"))
                 elif action == "claim":
-                    await self.claim_locked(arguments.get("task_id"), operation_id=operation_id)
+                    await self.claim_locked(
+                        arguments.get("task_id"),
+                        operation_id=operation_id,
+                        use_share=arguments.get("use_share"),
+                    )
+                elif action == "daily_share":
+                    await self.daily_share_locked()
+                elif action == "rare_buy":
+                    await self.buy_rare_locked(
+                        arguments.get("slot_id"),
+                        arguments.get("count"),
+                        auto=False,
+                    )
                 elif action == "friend":
                     await self.friend_locked(arguments["kind"], arguments["friend_id"])
                 elif action == "care":
@@ -853,14 +911,6 @@ class FarmService:
             except wire.ProtocolError:
                 self.note = "游戏回包格式异常，农场连接已断开；请重新授权并核对游戏状态。"
                 await self.disconnect()
-                raise
-            except RPCError as exc:
-                if action == "friend":
-                    self.friend_stats.block(
-                        self.audit.account,
-                        arguments["kind"],
-                        friend_rejection(exc),
-                    )
                 raise
             finally:
                 if self.client:
@@ -914,6 +964,145 @@ class FarmService:
             "sell", "confirmed", count=sum(x["count"] for x in requested), items=len(requested)
         )
 
+    def daily_action_done(self, kind, now):
+        row = self.audit.db.execute(
+            "SELECT 1 FROM daily_actions WHERE account=? AND day=? AND kind=?",
+            (self.audit.account, day_key(now), kind),
+        ).fetchone()
+        return row is not None
+
+    def mark_daily_action(self, kind, now):
+        with self.audit.db:
+            self.audit.db.execute(
+                "INSERT OR REPLACE INTO daily_actions (account,day,kind,at) VALUES (?,?,?,?)",
+                (self.audit.account, day_key(now), kind, time.time()),
+            )
+
+    @staticmethod
+    def _share_scene_claimed(entries, scene_id):
+        for raw in entries:
+            entry = wire.parse(raw)
+            if wire.number(entry, 1) == scene_id:
+                sub_bytes = wire.data(entry, 2)
+                if sub_bytes:
+                    sub = wire.parse(sub_bytes)
+                    return wire.number(sub, 2)
+                return 0
+        return 0
+
+    async def daily_share_locked(self):
+        c = self.require_client()
+        now = c.server_now()
+        if self.daily_action_done("daily_share", now):
+            return False
+        check = wire.parse(await c.rpc(SHARE, "CheckCanShare"))
+        if not wire.number(check, 1):
+            self.audit.record("daily_share", "skipped", reason="cannot_share")
+            return False
+        report = wire.parse(
+            await c.rpc(SHARE, "ReportShare", wire.uint(1, 1) + wire.uint(4, 75))
+        )
+        if self._share_scene_claimed(report.get(1, []), 1) >= 1:
+            self.mark_daily_action("daily_share", now)
+            self.audit.record("daily_share", "skipped", reason="already_claimed")
+            return False
+        claimed = wire.parse(await c.rpc(SHARE, "ClaimShareReward", wire.uint(1, 1)))
+        rewards = [models.item(v) for v in claimed.get(1, [])]
+        if not rewards and self._share_scene_claimed(claimed.get(2, []), 1) < 1:
+            raise UncertainOutcome("每日分享领奖回包未确认状态，已停止，不会重复领取。")
+        self.mark_daily_action("daily_share", now)
+        self.audit.record("daily_share", "confirmed", rewards=rewards)
+        self.bag = catalog.inventory(await c.rpc(ITEM, "Bag"))
+        return True
+
+    async def refresh_rare_shop_locked(self):
+        c = self.require_client()
+        payload = await c.rpc(SHOP, "RefreshShopInfo", wire.uint(1, 8))
+        bag_counts = {}
+        for entry in self.bag:
+            bag_counts[entry["id"]] = bag_counts.get(entry["id"], 0) + entry["count"]
+        self.rare_shop = catalog.rare_shop(payload, bag=bag_counts)
+        self.rare_shop_checked_at = time.time()
+        self.rare_shop_note = ""
+        if hasattr(c, "rare_shop_dirty"):
+            c.rare_shop_dirty = False
+        return self.rare_shop
+
+    async def buy_rare_locked(self, slot_id=None, count=None, *, auto=False):
+        c = self.require_client()
+        await self.refresh_rare_shop_locked()
+        items = self.rare_shop.get("items", [])
+        if slot_id is not None:
+            match = next((item for item in items if item["slot_id"] == slot_id), None)
+            if not match or match["remaining"] <= 0:
+                raise FarmError("该稀有商品已售罄或已刷新，请刷新货架。")
+            if match["currency_id"] != 1001:
+                raise FarmError("仅支持使用金币购买稀有种子，已拒绝非金币商品。")
+            targets = [match]
+        else:
+            targets = [
+                item
+                for item in items
+                if item["currency_id"] == 1001
+                and item["remaining"] > 0
+                and item["price"] > 0
+            ]
+        refresh_id = self.rare_shop.get("refresh_id", 0)
+        spent = 0
+        bought_any = False
+        for item in targets:
+            funds = max(0, c.gold)
+            if auto and self.policy.rare_shop_budget > 0:
+                funds = min(funds, max(0, self.policy.rare_shop_budget - spent))
+            want = item["remaining"] if count is None else count
+            if slot_id is not None:
+                if not 1 <= want <= item["remaining"]:
+                    raise FarmError("购买数量超过该稀有商品当前剩余库存。")
+                if funds < want * item["price"]:
+                    raise FarmError("金币不足，无法购买该稀有种子。")
+            else:
+                want = min(want, funds // item["price"])
+                if want <= 0:
+                    continue
+            body = (
+                wire.uint(1, 8)
+                + wire.uint(2, refresh_id)
+                + wire.uint(3, item["slot_id"])
+                + wire.uint(4, want)
+            )
+            resp = wire.parse(await c.rpc(SHOP, "RefreshShopBuy", body))
+            obtained_items = [models.item(v) for v in resp.get(2, [])]
+            obtained = sum(
+                amount for item_id, amount in obtained_items if item_id == item["item_id"]
+            )
+            if obtained <= 0:
+                raise UncertainOutcome("稀有商品购买回包未确认获得种子，已停止，不自动重买。")
+            cost_items = [models.item(v) for v in resp.get(3, [])]
+            cost = sum(amount for item_id, amount in cost_items if item_id == 1001)
+            if cost <= 0:
+                cost = item["price"] * want
+            spent += cost
+            self.metrics["coins_spent"] += cost
+            item["remaining"] = max(0, item["remaining"] - want)
+            self.audit.record(
+                "rare_buy",
+                "confirmed",
+                slot=item["slot_id"],
+                seed=item["item_id"],
+                count=obtained,
+                cost=cost,
+            )
+            bought_any = True
+        if bought_any:
+            bag_payload = await c.rpc(ITEM, "Bag")
+            self.bag = catalog.inventory(bag_payload)
+            bag_map = models.bag(bag_payload)
+            shop_payload = await c.rpc(SHOP, "ShopInfo", wire.uint(1, 2))
+            self.seeds = catalog.seeds(shop_payload, bag_map, layouts=self.seed_layouts)
+            for item in self.rare_shop.get("items", []):
+                item["inventory"] = bag_map.get(item["item_id"], 0)
+        return bought_any
+
     async def refresh_tasks_locked(self):
         c = self.require_client()
         # 记录查询尝试，查询失败也不紧密重试；手动刷新和领奖仍可立即核对。
@@ -921,7 +1110,26 @@ class FarmService:
         self.tasks = catalog.tasks(await c.rpc(TASK, "TaskInfo"))
         self.task_note = ""
 
-    async def claim_locked(self, task_id, *, operation_id=None):
+    @staticmethod
+    def _tasks_confirmed(candidates, task_list, *, has_rewards):
+        by_id = {task["id"]: task for task in task_list}
+        for candidate in candidates:
+            cid = candidate["id"]
+            if cid in by_id:
+                if not by_id[cid]["claimed"]:
+                    return False
+                continue
+            # Growth tasks (type=1) disappear from the list and advance to the next
+            # milestone once claimed instead of staying with claimed=True.
+            if candidate["type"] == 1 and task_list and (
+                has_rewards
+                or any(task["type"] == 1 and task["id"] != cid for task in task_list)
+            ):
+                continue
+            return False
+        return True
+
+    async def claim_locked(self, task_id, *, operation_id=None, use_share=None):
         c = self.require_client()
         self.progress(operation_id, "查询任务完成与领取状态")
         await self.refresh_tasks_locked()
@@ -935,18 +1143,51 @@ class FarmService:
         if not candidates:
             return
         ids = [task["id"] for task in candidates]
+        share_flag = 0
+        want_share = (
+            use_share is True
+            or (use_share is None and self.policy.share_task_multiplier)
+        )
+        if (
+            len(candidates) == 1
+            and candidates[0]["type"] == 1
+            and candidates[0].get("share_multiple", 0) > 1
+            and want_share
+        ):
+            self.progress(operation_id, "检查并上报任务分享翻倍")
+            check = wire.parse(await c.rpc(SHARE, "CheckCanShare"))
+            if wire.number(check, 1):
+                await c.rpc(
+                    SHARE,
+                    "ReportShare",
+                    wire.uint(1, 5) + wire.packed(2, [ids[0]]) + wire.uint(4, 68),
+                )
+                share_flag = 1
         method = "BatchClaimTaskReward" if len(ids) > 1 else "ClaimTaskReward"
-        body = wire.packed(1, ids) if len(ids) > 1 else wire.uint(1, ids[0]) + wire.uint(2, 0)
+        body = (
+            wire.packed(1, ids)
+            if len(ids) > 1
+            else wire.uint(1, ids[0]) + wire.uint(2, share_flag)
+        )
         self.progress(operation_id, f"领取 {len(ids)} 项任务奖励")
         response_body = await c.rpc(TASK, method, body)
         self.progress(operation_id, "核对领取回包")
+        reward_items = []
+        updated = []
         try:
-            updated = catalog.tasks(wire.data(wire.parse(response_body), 2), nested=False)
+            outer = wire.parse(response_body)
+            reward_items = [models.item(v) for v in outer.get(1, [])]
+            if outer.get(2):
+                updated = catalog.tasks(wire.data(outer, 2), nested=False)
         except wire.ProtocolError:
+            reward_items = []
             updated = []
-        confirmed = {task["id"] for task in updated if task["claimed"]}
-        if set(ids).issubset(confirmed):
+        if self._tasks_confirmed(candidates, updated, has_rewards=bool(reward_items)):
             by_id = {task["id"]: task for task in self.tasks}
+            updated_ids = {task["id"] for task in updated}
+            for candidate in candidates:
+                if candidate["type"] == 1 and candidate["id"] not in updated_ids:
+                    by_id.pop(candidate["id"], None)
             by_id.update({task["id"]: task for task in updated})
             self.tasks = list(by_id.values())
         else:
@@ -960,14 +1201,19 @@ class FarmService:
                 raise UncertainOutcome(
                     "领奖回包未完整确认，复查任务失败；已停止，不会自动重领。"
                 ) from exc
-            confirmed = {task["id"] for task in self.tasks if task["claimed"]}
-            if not set(ids).issubset(confirmed):
+            if not self._tasks_confirmed(candidates, self.tasks, has_rewards=bool(reward_items)):
                 raise UncertainOutcome(
                     "领奖回包和任务复查均未确认全部领取状态；已停止，不会自动重领。"
                 )
             self.audit.record("claim_verification", "confirmed", tasks=ids)
         for task in candidates:
-            self.audit.record("claim_task", "confirmed", task=task["id"])
+            self.audit.record(
+                "claim_task",
+                "confirmed",
+                task=task["id"],
+                shared=bool(share_flag),
+                rewards=reward_items,
+            )
 
     def care_ids(self, rows, now):
         active = [
@@ -1293,7 +1539,6 @@ class FarmService:
                             c.allow_writes = False
                             c.settings = replace(c.settings, random_action_delays=False)
                 except RPCError as exc:
-                    self.friend_stats.block(self.audit.account, kind, friend_rejection(exc))
                     self.audit.record("friend_action", "skipped", friend=tag(gid), code=exc.code)
                     break
                 except FriendReadUnavailable as exc:
@@ -1320,10 +1565,14 @@ class FarmService:
             old = self.limits.get(key, {})
             self.limits[key] = {**value, "used": max(old.get("used", 0), value["used"])}
 
-    def friend_quotas(self, now):
+    def friend_quotas(self, now, *, totals=None, daily_blocks=None):
         self.roll_limits(now)
-        totals = self.friend_stats.snapshot(self.audit.account, now)["totals"]
-        daily_blocks = self.friend_stats.daily_blocks(self.audit.account, now)
+        if totals is None:
+            totals = self.friend_stats.snapshot(
+                self.audit.account, now, include_all_time=False
+            )["totals"]
+        if daily_blocks is None:
+            daily_blocks = self.friend_stats.daily_blocks(self.audit.account, now)
         # Game counter 10003 tracks the shared PutWeeds + PutInsects budget.
         # Counter 10004 tracks the insect subset. Confirmed daily records also
         # contribute when a reply omits or lags behind the current counter.
@@ -1414,8 +1663,10 @@ class FarmService:
                 ids = candidates(rows)
                 if not ids:
                     continue
+                paced_manually = False
+                previous_settings = getattr(c, "settings", None)
                 if kind in {"help", "steal"} and getattr(
-                    getattr(c, "settings", None), "random_action_delays", False
+                    previous_settings, "random_action_delays", False
                 ):
                     # Wait before the final read, so a long random delay cannot
                     # turn a once-mature plot into a stale write target.
@@ -1444,9 +1695,10 @@ class FarmService:
                                 )
                             self.audit.db.commit()
                     ids = [key for key in ids if key in fresh]
-                    c.settings = replace(c.settings, random_action_delays=False)
                     if not ids:
                         continue
+                    c.settings = replace(previous_settings, random_action_delays=False)
+                    paced_manually = True
                 identities = {
                     key: friend_effect_identity(c.gid, friend_id, rows[key], method)
                     for key in ids
@@ -1557,6 +1809,9 @@ class FarmService:
                     )
                     self.remember_friend_attempts(identities.values())
                     continue
+                finally:
+                    if paced_manually:
+                        c.settings = previous_settings
                 if method == "Farming":
                     confirmed = await self.confirm_care(
                         rows, response, ids, friend_id=friend_id, identities=identities
@@ -1655,17 +1910,23 @@ class FarmService:
             self.friend_stats.block(self.audit.account, kind, friend_rejection(exc))
             raise
         finally:
-            try:
-                await c.rpc(VISIT, "Leave", wire.uint(1, friend_id) + wire.uint(2, 0))
-            except (RPCError, FarmError, wire.ProtocolError) as exc:
-                # A refused Leave must not replace the original action/verification error.
-                self.audit.record(
-                    "friend_visit_leave",
-                    "rejected",
-                    friend=tag(friend_id),
-                    code=getattr(exc, "code", None),
-                    message=str(exc),
-                )
+            disconnected = getattr(c, "disconnected", None)
+            if (
+                not getattr(c, "closed", False)
+                and not getattr(c, "fault", None)
+                and not (disconnected is not None and disconnected.is_set())
+            ):
+                try:
+                    await c.rpc(VISIT, "Leave", wire.uint(1, friend_id) + wire.uint(2, 0))
+                except (RPCError, FarmError, wire.ProtocolError) as exc:
+                    # A refused Leave must not replace the original action/verification error.
+                    self.audit.record(
+                        "friend_visit_leave",
+                        "rejected",
+                        friend=tag(friend_id),
+                        code=getattr(exc, "code", None),
+                        message=str(exc),
+                    )
 
     async def close(self):
         await self.pause()

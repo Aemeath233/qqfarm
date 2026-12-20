@@ -114,15 +114,22 @@ def sessions(archive_path, *, include_headers=False):
 
 def authorization_from_capture(path, crypto, *, max_age=None):
     """解析用户自己的 SAZ 登录帧；将临时授权留在内存返回。"""
-    if max_age is not None:
-        from qqfarm.web_authorization import inspect_authorization, require_fresh_authorization
-
-        require_fresh_authorization(inspect_authorization(path), max_age)
+    include_headers = max_age is not None
     latest = None
-    for candidate in sessions(path):
+    session_count = 0
+    for candidate in sessions(path, include_headers=include_headers):
         latest = candidate
+        session_count += 1
     if latest is None:
-        raise FarmError("归档中没有完整的农场登录会话。")
+        raise FarmError(
+            "归档中没有完整的农场 WebSocket 会话。"
+            if include_headers
+            else "归档中没有完整的农场登录会话。"
+        )
+    if include_headers:
+        from qqfarm.web_authorization import inspect_session, require_fresh_authorization
+
+        require_fresh_authorization(inspect_session(latest, session_count), max_age)
     _, url, headers, frames = latest
     query = parse_qs(url.query)
     code = query.get("code", [""])[0]
@@ -133,7 +140,8 @@ def authorization_from_capture(path, crypto, *, max_age=None):
     login_method = None
     owner = 0
     friend_open_ids = []
-    for outbound, raw in frames:
+    for entry in frames:
+        outbound, raw = entry[0], entry[1]
         opcode, final, compressed, payload = frame_body(raw)
         if opcode != 2 or not final or compressed:
             continue

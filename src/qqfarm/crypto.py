@@ -44,7 +44,7 @@ class GameCrypto:
     def __init__(self, path: Path):
         data = path.read_bytes()
         if sha256(data).hexdigest() != WASM_SHA256:
-            raise CryptoError("WASM 校验不通过，请重新运行 setup-crypto。")
+            raise CryptoError("WASM 校验不通过，请检查安装包或重新安装。")
         config = wasmtime.Config()
         config.consume_fuel = True
         self.engine = wasmtime.Engine(config)

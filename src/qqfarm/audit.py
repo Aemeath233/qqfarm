@@ -27,6 +27,7 @@ class Audit:
             id INTEGER PRIMARY KEY, at REAL, instance TEXT, account TEXT,
             operation TEXT, state TEXT, details TEXT
         )""")
+        self.db.execute("CREATE INDEX IF NOT EXISTS operations_at ON operations(at)")
         # SQLite can reuse INTEGER PRIMARY KEY values after retention clears the table.
         # Keep an independent sequence so the friend statistics cursor never skips new rows.
         floor = self.db.execute("SELECT COALESCE(MAX(id),0) FROM operations").fetchone()[0]

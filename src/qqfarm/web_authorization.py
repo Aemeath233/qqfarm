@@ -10,14 +10,7 @@ from qqfarm.capture import LOGIN_METHODS, frame_body, sessions
 from qqfarm.config import FarmError
 
 
-def inspect_authorization(archive, *, now=None):
-    latest = None
-    session_count = 0
-    for candidate in sessions(archive, include_headers=True):
-        latest = candidate
-        session_count += 1
-    if latest is None:
-        raise FarmError("归档中没有完整的农场 WebSocket 会话。")
+def inspect_session(latest, session_count, *, now=None):
     _, url, _, frames = latest
     code = parse_qs(url.query).get("code", [""])[0]
     login_seq = None
@@ -68,6 +61,17 @@ def inspect_authorization(archive, *, now=None):
         if code
         else None,
     }
+
+
+def inspect_authorization(archive, *, now=None):
+    latest = None
+    session_count = 0
+    for candidate in sessions(archive, include_headers=True):
+        latest = candidate
+        session_count += 1
+    if latest is None:
+        raise FarmError("归档中没有完整的农场 WebSocket 会话。")
+    return inspect_session(latest, session_count, now=now)
 
 
 def require_fresh_authorization(details, max_age):

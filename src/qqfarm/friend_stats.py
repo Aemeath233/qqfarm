@@ -131,7 +131,7 @@ class FriendStats:
                 )
             self.db.execute("UPDATE friend_stats_cursor SET cursor=? WHERE id=1", (rows[-1][0],))
 
-    def snapshot(self, account, now):
+    def snapshot(self, account, now, *, include_all_time=True):
         rows = self.db.execute(
             "SELECT friend,kind,calls,plots,water,weeds,insects FROM friend_daily "
             "WHERE account=? AND day=?",
@@ -150,12 +150,13 @@ class FriendStats:
             totals[kind]["calls"] += calls
             totals[kind]["plots"] += plots
         all_time = {}
-        for friend, kind, calls, plots in self.db.execute(
-            "SELECT friend,kind,SUM(calls),SUM(plots) FROM friend_daily "
-            "WHERE account=? GROUP BY friend,kind",
-            (account,),
-        ).fetchall():
-            all_time.setdefault(friend, {})[kind] = {"calls": calls, "plots": plots}
+        if include_all_time:
+            for friend, kind, calls, plots in self.db.execute(
+                "SELECT friend,kind,SUM(calls),SUM(plots) FROM friend_daily "
+                "WHERE account=? GROUP BY friend,kind",
+                (account,),
+            ).fetchall():
+                all_time.setdefault(friend, {})[kind] = {"calls": calls, "plots": plots}
         return {"day": day_key(now), "friends": friends, "totals": totals, "all_time": all_time}
 
     def block(self, account, kind, reason, *, day="*"):
